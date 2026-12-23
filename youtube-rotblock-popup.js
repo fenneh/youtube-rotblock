@@ -1,8 +1,8 @@
 const browser = globalThis.browser || globalThis.chrome;
 
-document.addEventListener('DOMContentLoaded', async () => {
-  const settings = await browser.storage.local.get(DEFAULT_SETTINGS);
+let statusTimer = null;
 
+function applySettingsToForm(settings) {
   document.getElementById('minViews').value = settings.minViews;
   document.getElementById('minDuration').value = settings.minDuration;
   document.getElementById('videosPerRow').value = settings.videosPerRow;
@@ -14,13 +14,26 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('hidePeopleSearch').checked = settings.hidePeopleSearch;
   document.getElementById('hideExploreTopics').checked = settings.hideExploreTopics;
   document.getElementById('hideAllShelves').checked = settings.hideAllShelves;
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+  try {
+    const settings = await browser.storage.local.get(DEFAULT_SETTINGS);
+    applySettingsToForm(settings);
+  } catch (err) {
+    console.error('YouTube RotBlock: Failed to load settings:', err);
+    applySettingsToForm(DEFAULT_SETTINGS);
+    const status = document.getElementById('statusMessage');
+    status.textContent = 'Error loading settings!';
+    status.className = 'error';
+  }
 });
 
 document.getElementById('saveSettings').addEventListener('click', async () => {
   const settings = {
-    minViews: parseInt(document.getElementById('minViews').value) || 0,
-    minDuration: parseInt(document.getElementById('minDuration').value) || 0,
-    videosPerRow: parseInt(document.getElementById('videosPerRow').value) || 0,
+    minViews: Math.max(0, parseInt(document.getElementById('minViews').value, 10) || 0),
+    minDuration: Math.max(0, parseInt(document.getElementById('minDuration').value, 10) || 0),
+    videosPerRow: Math.max(0, parseInt(document.getElementById('videosPerRow').value, 10) || 0),
     blockedKeywords: document.getElementById('blockedKeywords').value.trim(),
     hideShorts: document.getElementById('hideShorts').checked,
     hideBreakingNews: document.getElementById('hideBreakingNews').checked,
@@ -31,19 +44,29 @@ document.getElementById('saveSettings').addEventListener('click', async () => {
     hideAllShelves: document.getElementById('hideAllShelves').checked
   };
 
+  const status = document.getElementById('statusMessage');
+  clearTimeout(statusTimer);
+
   try {
     await browser.storage.local.set(settings);
+  } catch (err) {
+    console.error('YouTube RotBlock: Failed to save settings:', err);
+    status.textContent = 'Error saving settings!';
+    status.className = 'error';
+    return;
+  }
 
-    const status = document.getElementById('statusMessage');
-    status.textContent = 'Settings saved!';
-    status.className = 'success';
+  status.textContent = 'Settings saved!';
+  status.className = 'success';
 
-    setTimeout(() => {
-      status.className = '';
-    }, 2000);
+  statusTimer = setTimeout(() => {
+    status.className = '';
+  }, 2000);
 
-    const tabs = await browser.tabs.query({ url: '*://*.youtube.com/*' });
+  try {
+    const tabs = await browser.tabs.query({ url: '*://www.youtube.com/*' });
     for (const tab of tabs) {
+      if (tab.id == null) continue;
       try {
         await browser.tabs.sendMessage(tab.id, { type: 'settingsUpdated', settings });
       } catch (err) {
@@ -51,9 +74,6 @@ document.getElementById('saveSettings').addEventListener('click', async () => {
       }
     }
   } catch (err) {
-    console.error('YouTube RotBlock: Failed to save settings:', err);
-    const status = document.getElementById('statusMessage');
-    status.textContent = 'Error saving settings!';
-    status.className = 'error';
+    console.error('YouTube RotBlock: Failed to notify tabs:', err);
   }
 });

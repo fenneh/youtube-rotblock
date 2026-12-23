@@ -158,14 +158,65 @@ describe('settingsUpdated message', () => {
     assert.equal(video.classList.classes.has('rotblock-hidden'), true);
 
     let response;
-    env.getMessageHandler()(
+    const keepOpen = env.getMessageHandler()(
       { type: 'settingsUpdated', settings: { ...DEFAULT_SETTINGS, minViews: 0 } },
       {},
       (result) => { response = result; }
     );
 
+    assert.equal(keepOpen, true);
     assert.equal(video.classList.classes.has('rotblock-hidden'), false);
     assert.deepEqual(response, { success: true });
+  });
+
+  test('ignores messages outside www.youtube.com', async () => {
+    const env = setupEnvironment({ hostname: 'm.youtube.com' });
+    const video = makeVideo({ views: 500 });
+    env.items.push(video);
+    loadContentScript();
+
+    let responded = false;
+    const keepOpen = env.getMessageHandler()(
+      { type: 'settingsUpdated', settings: { ...DEFAULT_SETTINGS, minViews: 10000 } },
+      {},
+      () => { responded = true; }
+    );
+
+    assert.equal(keepOpen, undefined);
+    assert.equal(responded, false);
+    assert.equal(video.classList.classes.has('rotblock-hidden'), false);
+  });
+
+  test('ignores unrelated message types without keeping the channel open', async () => {
+    const env = setupEnvironment();
+    loadContentScript();
+    await env.documentListeners.DOMContentLoaded();
+
+    let responded = false;
+    const keepOpen = env.getMessageHandler()(
+      { type: 'otherMessage' },
+      {},
+      () => { responded = true; }
+    );
+
+    assert.equal(keepOpen, undefined);
+    assert.equal(responded, false);
+  });
+
+  test('merges DEFAULT_SETTINGS when settingsUpdated has partial settings', async () => {
+    const env = setupEnvironment();
+    const video = makeVideo({ views: 500 });
+    env.items.push(video);
+    loadContentScript();
+    await env.documentListeners.DOMContentLoaded();
+
+    env.getMessageHandler()(
+      { type: 'settingsUpdated', settings: { hideShorts: false } },
+      {},
+      () => {}
+    );
+
+    assert.equal(video.classList.classes.has('rotblock-hidden'), true);
   });
 });
 
@@ -181,5 +232,17 @@ describe('yt-navigate-finish', () => {
     env.windowListeners['yt-navigate-finish']();
 
     assert.equal(video.classList.classes.has('rotblock-hidden'), true);
+  });
+
+  test('does nothing outside www.youtube.com', async () => {
+    const env = setupEnvironment({ hostname: 'music.youtube.com' });
+    const video = makeVideo({ views: 500 });
+    env.items.push(video);
+    loadContentScript();
+
+    env.windowListeners['yt-navigate-finish']();
+
+    assert.equal(env.getFeedQueries(), 0);
+    assert.equal(video.classList.classes.has('rotblock-hidden'), false);
   });
 });

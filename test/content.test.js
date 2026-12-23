@@ -32,21 +32,41 @@ describe('parseViewCount', () => {
     assert.equal(parseViewCount('1 234 567 vues'), 1234567);
   });
 
+  test('numbers grouped with dots', () => {
+    assert.equal(parseViewCount('1.234 Aufrufe'), 1234);
+    assert.equal(parseViewCount('1.234.567 vistas'), 1234567);
+  });
+
   test('K suffix', () => {
     assert.equal(parseViewCount('10K views'), 10000);
     assert.equal(parseViewCount('1.5K views'), 1500);
+    assert.equal(parseViewCount('1,5K views'), 1500);
+    assert.equal(parseViewCount('2.01K views'), 2010);
     assert.equal(parseViewCount('5k views'), 5000);
   });
 
   test('M suffix', () => {
     assert.equal(parseViewCount('2M views'), 2000000);
     assert.equal(parseViewCount('2.5M views'), 2500000);
+    assert.equal(parseViewCount('2,5M vues'), 2500000);
+    assert.equal(parseViewCount('2.05M views'), 2050000);
     assert.equal(parseViewCount('1.5m watching'), 1500000);
   });
 
   test('B suffix', () => {
     assert.equal(parseViewCount('1B'), 1000000000);
     assert.equal(parseViewCount('1.23B views'), 1230000000);
+    assert.equal(parseViewCount('1,23B views'), 1230000000);
+  });
+
+  test('mixed separators with suffix', () => {
+    assert.equal(parseViewCount('1,234.5K'), 1234500);
+    assert.equal(parseViewCount('1.234,5K'), 1234500);
+    assert.equal(parseViewCount('1,234K'), 1234000);
+  });
+
+  test('returns null for non-string input', () => {
+    assert.equal(parseViewCount(12345), null);
   });
 });
 
@@ -71,6 +91,20 @@ describe('parseDurationText', () => {
     assert.equal(parseDurationText('1:00:00'), 3600);
     assert.equal(parseDurationText('1:30:00'), 5400);
     assert.equal(parseDurationText('2:15:30'), 8130);
+  });
+
+  test('trims surrounding whitespace', () => {
+    assert.equal(parseDurationText('  2:30  '), 150);
+  });
+
+  test('returns null for malformed duration strings', () => {
+    assert.equal(parseDurationText('Premieres 10:30'), null);
+    assert.equal(parseDurationText('foo:bar'), null);
+    assert.equal(parseDurationText(':30'), null);
+    assert.equal(parseDurationText('10:'), null);
+    assert.equal(parseDurationText('-1:30'), null);
+    assert.equal(parseDurationText('1:2:3:4'), null);
+    assert.equal(parseDurationText(120), null);
   });
 });
 
@@ -131,6 +165,12 @@ describe('hasBlockedKeyword', () => {
   test('ignores blank lines in keyword list', () => {
     assert.equal(hasBlockedKeyword('cool video', '\n\n\n'), false);
     assert.equal(hasBlockedKeyword('cool video', '  \n  \n'), false);
+  });
+
+  test('returns false for falsy title', () => {
+    assert.equal(hasBlockedKeyword('', 'reaction'), false);
+    assert.equal(hasBlockedKeyword(null, 'reaction'), false);
+    assert.equal(hasBlockedKeyword(undefined, 'reaction'), false);
   });
 });
 
@@ -293,6 +333,30 @@ describe('getViewCount', () => {
     const item = makeViewCountItem({ elements: [{ textContent: '2 days ago' }] });
     assert.equal(getViewCount(item), null);
   });
+
+  test('reads from viewCountText.runs', () => {
+    const item = makeViewCountItem({
+      __data: { data: { viewCountText: { runs: [{ text: '1,234' }, { text: ' watching' }] } } }
+    });
+    assert.equal(getViewCount(item), 1234);
+  });
+
+  test('falls through when viewCountText has no parseable digits', () => {
+    const item = makeViewCountItem({
+      data: {
+        viewCountText: { simpleText: 'No views' },
+        shortViewCountText: { simpleText: '10K views' }
+      }
+    });
+    assert.equal(getViewCount(item), 10000);
+  });
+
+  test('skips DOM elements containing watching without digits', () => {
+    const item = makeViewCountItem({
+      elements: [{ textContent: 'watching' }, { textContent: '50K views' }]
+    });
+    assert.equal(getViewCount(item), 50000);
+  });
 });
 
 function makeDurationItem({ badgeText = null, overlayText = null } = {}) {
@@ -325,6 +389,36 @@ describe('getDuration', () => {
   test('handles hh:mm:ss format', () => {
     assert.equal(getDuration(makeDurationItem({ badgeText: '1:30:00' })), 5400);
   });
+
+  test('skips non-duration badges when multiple .yt-badge-shape__text exist', () => {
+    const item = {
+      querySelectorAll(sel) {
+        if (sel === '.yt-badge-shape__text') return [{ textContent: 'New' }, { textContent: '4:15' }];
+        return [];
+      },
+      querySelector: () => null
+    };
+    assert.equal(getDuration(item), 255);
+  });
+
+  test('falls back to time-status overlay when badge text is non-duration', () => {
+    const item = {
+      querySelectorAll(sel) {
+        if (sel === '.yt-badge-shape__text') return [{ textContent: '4K' }];
+        if (sel === 'ytd-thumbnail-overlay-time-status-renderer span') return [{ textContent: '3:00' }];
+        return [];
+      },
+      querySelector: () => null
+    };
+    assert.equal(getDuration(item), 180);
+  });
+
+  test('returns null when duration element textContent is null', () => {
+    const item = {
+      querySelector: (sel) => sel === '.yt-badge-shape__text' ? { textContent: null } : null
+    };
+    assert.equal(getDuration(item), null);
+  });
 });
 
 function makeVideoItem(matchSel, textContent = '', titleAttr = null) {
@@ -356,6 +450,10 @@ describe('getVideoTitle', () => {
 
   test('uses title attribute when textContent is empty', () => {
     assert.equal(getVideoTitle(makeVideoItem('[title]', '', 'Attr Title')), 'attr title');
+  });
+
+  test('uses title attribute when textContent is whitespace only', () => {
+    assert.equal(getVideoTitle(makeVideoItem('#video-title', '  \n  ', 'Fallback Title')), 'fallback title');
   });
 
   test('falls back to h3 a', () => {
@@ -626,6 +724,10 @@ describe('loadSettings', () => {
       return { ...defaults, minViews: 5000 };
     };
 
+    assert.equal(await loadSettings(), true);
+    assert.deepEqual(requestedDefaults, DEFAULT_SETTINGS);
+
+    // Reloading should still request DEFAULT_SETTINGS, not the previously loaded values
     assert.equal(await loadSettings(), true);
     assert.deepEqual(requestedDefaults, DEFAULT_SETTINGS);
   });

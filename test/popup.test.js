@@ -95,6 +95,18 @@ describe('popup DOMContentLoaded handler', () => {
     assert.equal(elements.hideExploreTopics.checked, true);
     assert.equal(elements.hideAllShelves.checked, true);
   });
+
+  test('falls back to defaults and shows an error when loading fails', async () => {
+    global.browser.storage.local.get = async () => { throw new Error('storage failed'); };
+
+    await domLoadHandler();
+
+    assert.equal(elements.minViews.value, DEFAULT_SETTINGS.minViews);
+    assert.equal(elements.minDuration.value, DEFAULT_SETTINGS.minDuration);
+    assert.equal(elements.hideShorts.checked, DEFAULT_SETTINGS.hideShorts);
+    assert.equal(elements.statusMessage.textContent, 'Error loading settings!');
+    assert.equal(elements.statusMessage.className, 'error');
+  });
 });
 
 describe('popup save handler', () => {
@@ -142,17 +154,43 @@ describe('popup save handler', () => {
     assert.equal(savedSettings.videosPerRow, 0);
   });
 
+  test('clamps negative numeric fields to 0', async () => {
+    elements.minViews.value = '-500';
+    elements.minDuration.value = '-10';
+    elements.videosPerRow.value = '-2';
+
+    let savedSettings;
+    global.browser.storage.local.set = async (settings) => { savedSettings = settings; };
+
+    await saveClickHandler();
+
+    assert.equal(savedSettings.minViews, 0);
+    assert.equal(savedSettings.minDuration, 0);
+    assert.equal(savedSettings.videosPerRow, 0);
+  });
+
   test('notifies every matching youtube tab of the settings update', async () => {
     const sent = [];
-    global.browser.tabs.query = async () => [{ id: 1 }, { id: 2 }];
+    let queryArg;
+    global.browser.tabs.query = async (query) => { queryArg = query; return [{ id: 1 }, { id: 2 }]; };
     global.browser.tabs.sendMessage = async (tabId, message) => { sent.push({ tabId, message }); };
 
     await saveClickHandler();
 
+    assert.deepEqual(queryArg, { url: '*://www.youtube.com/*' });
     assert.equal(sent.length, 2);
     assert.equal(sent[0].tabId, 1);
     assert.equal(sent[0].message.type, 'settingsUpdated');
     assert.equal(sent[1].tabId, 2);
+  });
+
+  test('keeps success message when querying tabs fails after saving', async () => {
+    global.browser.tabs.query = async () => { throw new Error('tabs unavailable'); };
+
+    await saveClickHandler();
+
+    assert.equal(elements.statusMessage.textContent, 'Settings saved!');
+    assert.equal(elements.statusMessage.className, 'success');
   });
 
   test('ignores tabs that fail to receive the message', async () => {

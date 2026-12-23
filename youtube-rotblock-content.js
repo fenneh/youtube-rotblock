@@ -27,7 +27,7 @@ function findAllVideos() {
 
 async function loadSettings() {
   try {
-    const settings = await browser.storage.local.get(config);
+    const settings = await browser.storage.local.get(DEFAULT_SETTINGS);
     config = settings;
     return true;
   } catch (err) {
@@ -61,25 +61,53 @@ function showElement(el) {
 }
 
 function parseViewCount(text) {
-  if (!text) return null;
+  if (typeof text !== 'string' || !text) return null;
   const match = text.match(/([\d][\d.,\s]*)\s*(?:([KMB])\b)?/i);
   if (!match) return null;
-  const num = parseFloat(match[1].replace(/[\s,]/g, ''));
   const suffix = (match[2] || '').toUpperCase();
+  let normalized = match[1].replace(/\s+/g, '');
+  if (!suffix) {
+    normalized = normalized.replace(/[.,]/g, '');
+  } else if (normalized.includes(',') && normalized.includes('.')) {
+    if (normalized.lastIndexOf(',') > normalized.lastIndexOf('.')) {
+      normalized = normalized.replace(/\./g, '').replace(',', '.');
+    } else {
+      normalized = normalized.replace(/,/g, '');
+    }
+  } else if (normalized.includes(',')) {
+    if (/^\d{1,3}(?:,\d{3})+$/.test(normalized)) {
+      normalized = normalized.replace(/,/g, '');
+    } else {
+      normalized = normalized.replace(',', '.');
+    }
+  } else if ((normalized.match(/\./g) || []).length > 1) {
+    normalized = normalized.replace(/\./g, '');
+  }
+  const num = parseFloat(normalized);
+  if (Number.isNaN(num)) return null;
   const multiplier = suffix === 'K' ? 1000 : suffix === 'M' ? 1000000 : suffix === 'B' ? 1000000000 : 1;
-  return Math.floor(num * multiplier);
+  return Math.round(num * multiplier);
+}
+
+function extractText(field) {
+  if (!field) return null;
+  if (field.simpleText) return field.simpleText;
+  if (Array.isArray(field.runs)) {
+    return field.runs.map(run => run?.text || '').join('');
+  }
+  return null;
 }
 
 function getViewCount(item) {
   try {
     const data = item.__data?.data || item.data;
-    if (data?.viewCountText?.simpleText) {
-      return parseViewCount(data.viewCountText.simpleText);
-    }
-    if (data?.shortViewCountText?.simpleText) {
-      return parseViewCount(data.shortViewCountText.simpleText);
+    for (const field of [data?.viewCountText, data?.shortViewCountText]) {
+      const count = parseViewCount(extractText(field));
+      if (count !== null) return count;
     }
   } catch (e) {}
+
+  if (typeof item.querySelectorAll !== 'function') return null;
 
   const selectors = [
     '.yt-content-metadata-view-model__metadata-text',
@@ -92,8 +120,9 @@ function getViewCount(item) {
     const elements = item.querySelectorAll(selector);
     for (const el of elements) {
       const text = el.textContent;
-      if (/views|watching/i.test(text)) {
-        return parseViewCount(text);
+      if (text && /views|watching/i.test(text)) {
+        const count = parseViewCount(text);
+        if (count !== null) return count;
       }
     }
   }
@@ -101,18 +130,34 @@ function getViewCount(item) {
 }
 
 function parseDurationText(text) {
-  if (!text || text === 'LIVE') return null;
-  const parts = text.split(':').map(Number);
+  if (typeof text !== 'string') return null;
+  const trimmed = text.trim();
+  if (!/^\d+:\d{1,2}(?::\d{1,2})?$/.test(trimmed)) return null;
+  const parts = trimmed.split(':').map(Number);
   if (parts.length === 2) return parts[0] * 60 + parts[1];
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  return null;
+  return parts[0] * 3600 + parts[1] * 60 + parts[2];
 }
 
 function getDuration(item) {
-  const durationEl = item.querySelector('.yt-badge-shape__text') ||
-                     item.querySelector('ytd-thumbnail-overlay-time-status-renderer span');
-  if (!durationEl) return null;
-  return parseDurationText(durationEl.textContent.trim());
+  const selectors = [
+    '.yt-badge-shape__text',
+    'ytd-thumbnail-overlay-time-status-renderer span'
+  ];
+
+  for (const selector of selectors) {
+    const elements = typeof item.querySelectorAll === 'function' ? item.querySelectorAll(selector) : [];
+    if (elements.length > 0) {
+      for (const el of elements) {
+        const duration = parseDurationText(el.textContent);
+        if (duration !== null) return duration;
+      }
+    } else {
+      const el = item.querySelector(selector);
+      const duration = parseDurationText(el?.textContent);
+      if (duration !== null) return duration;
+    }
+  }
+  return null;
 }
 
 function getVideoTitle(item) {
@@ -122,7 +167,7 @@ function getVideoTitle(item) {
                   item.querySelector('h3 a');
 
   if (titleEl) {
-    return (titleEl.textContent || titleEl.getAttribute('title') || '').toLowerCase();
+    return (titleEl.textContent?.trim() || titleEl.getAttribute('title')?.trim() || '').toLowerCase();
   }
   return '';
 }
@@ -136,7 +181,7 @@ function isShort(item) {
 }
 
 function hasBlockedKeyword(title, blockedKeywords = config.blockedKeywords) {
-  if (!blockedKeywords) return false;
+  if (!title || !blockedKeywords) return false;
 
   const lowerTitle = title.toLowerCase();
   const keywords = blockedKeywords
@@ -286,18 +331,20 @@ async function init() {
 
 if (typeof window !== 'undefined') {
   browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message.type === 'settingsUpdated') {
-      config = message.settings;
+    if (location.hostname !== 'www.youtube.com') return;
+    if (message?.type === 'settingsUpdated') {
+      config = { ...DEFAULT_SETTINGS, ...message.settings };
       document.querySelectorAll('.rotblock-hidden').forEach(el => {
         el.classList.remove('rotblock-hidden');
       });
       processAllVideos();
       sendResponse({ success: true });
+      return true;
     }
-    return true;
   });
 
   window.addEventListener('yt-navigate-finish', () => {
+    if (location.hostname !== 'www.youtube.com') return;
     processAllVideos();
   });
 
